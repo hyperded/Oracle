@@ -8,7 +8,8 @@ class MCPToolLoop {
       name: 'discord-bot',
       version: '1.0.0'
     });
-
+    this.model = model
+    this.ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
     this.transport = new StreamableHTTPClientTransport(
       new URL(url),
       token
@@ -55,27 +56,30 @@ class MCPToolLoop {
       );
 
       if (calls.length === 0) break;
-
-      const results = await Promise.all(
-        calls.map(async call => {
-          const result = await this.mcp.callTool({
-            name: call.name,
-            arguments: call.arguments
-          });
-
-          return {
-            type: 'function_result',
-            call_id: call.id,
-            name: call.name,
-            result: result
-          };
-        })
-      );
+      const results = await Promise.all(calls.map(async call => {
+        let text;
+        try {
+          const r = await this.mcp.callTool({ name: call.name, arguments: call.arguments });
+          text = (r.content ?? [])
+            .map(c => c.type === 'text' ? c.text : JSON.stringify(c))
+            .join('\n');
+          if (r.isError) text = `Error: ${text}`;
+        } catch (e) {
+          text = `Error: ${e.message}`;
+        }
+        return {
+          type: 'function_result',
+          call_id: call.id,
+          name: call.name,
+          result: [{ type: 'text', text }],
+        };
+      }));
 
       response = await this.ai.interactions.create({
         model: this.model,
         previous_interaction_id: response.id,
-        input: results
+        input: results,
+        tools: this.tools,   // required every turn
       });
     }
 

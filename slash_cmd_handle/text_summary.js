@@ -1,6 +1,6 @@
 import { SlashCommandBuilder } from 'discord.js';
 
-channel_scb = new SlashCommandBuilder()
+const channel_scb = new SlashCommandBuilder()
 channel_scb.setName('text_summary')
   .setDescription('summary text via ai (cringe ik)')
   .addSubcommand(subcommand =>
@@ -14,7 +14,6 @@ async function execute(interaction) {
   const reply = summarize_text(msg_count, channel)
   await interaction.reply(reply)
 }
-export { execute };
 
 async function summarize_text(msg_count, channel) {
   const messages = await channel.messages.fetch({ limit: msg_count })

@@ -1,6 +1,6 @@
 import { SlashCommandBuilder } from 'discord.js';
 import { add_channel_via_msg_with_ids, remove_channel_via_msg_with_ids } from '../channel_management.js'
-channel_scb = new SlashCommandBuilder()
+const channel_scb = new SlashCommandBuilder()
 channel_scb.setName('channel')
   .setDescription('Manage channels')
   .addSubcommand(subcommand =>

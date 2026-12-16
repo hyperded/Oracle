@@ -1,6 +1,3 @@
-import { param_parse } from '../utils.js'
-import { add_channel_via_msg, add_channel_via_msg_with_ids, remove_channel_via_msg } from '../channel_management.js'
-
 export async function manual_command_handle(message) {
   if (message.content === "update")
 		/*

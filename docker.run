@@ -1,0 +1,5 @@
+docker run --rm -p 127.0.0.1:3000:3000 \
+  --env-file .env \
+  -e DISCORD_MCP_TRANSPORT=http \
+  -e DISCORD_MCP_HTTP_HOST=0.0.0.0 \
+  pasympa/discord-mcp:latest

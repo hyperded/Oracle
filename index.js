@@ -6,7 +6,6 @@ import 'dotenv/config'
 import fs from 'node:fs/promises'
 import { manual_command_handle } from './manual_handle/manual_command_handle.js'
 import { Client, Events, GatewayIntentBits, GuildMessageManager, ChannelType, Partials, SlashCommandBuilder } from 'discord.js'
-import { } from './slash_command_handle.js'
 const token = process.env.DISCORD_TOKEN;
 import { PREREQUISITES_PATH } from './channel_management.js';
 import { channel } from 'node:diagnostics_channel';
@@ -60,11 +59,41 @@ client.once(Events.ClientReady, async readyClient => {
 
 // Log in to Discord 
 client.login(token);
-client.on("interactionCreate",)
-client.on('messageCreate', manual_command_handle)
+// client.on("interactionCreate",)
+// client.on('messageCreate', manual_command_handle)
 client.on("interactionCreate", async interaction => {
   const cmd = slash_commands[interaction.commandName]
   if (cmd) {
     await cmd(interaction)
   }
 })
+client.on(Events.MessageCreate, async (message) => {
+  // CRITICAL: Ignore all bot/webhook messages to prevent self-reply loops
+  if (message.author.bot || message.webhookId) return;
+
+  // :f (!message.mentions.has(client.user)) return;
+
+  try {
+    await message.channel.sendTyping();
+
+    const res = await fetch('http://127.0.0.1:8000/discord-event', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channel_id: message.channelId,
+        // Note: Discord snowflake IDs exceed JS Number.MAX_SAFE_INTEGER (53-bit).
+        // Keep user_id as a string in both JS and Python (str instead of int) to avoid precision loss!
+        user_id: message.author.id,
+        content: message.content,
+      }),
+    });
+
+    if (!res.ok) {
+      console.error('FastAPI bridge error:', res.status, await res.text());
+    }
+  } catch (err) {
+    console.error('Failed to reach LangGraph server:', err);
+  }
+});
+
+

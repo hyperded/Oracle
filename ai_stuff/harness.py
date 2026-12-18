@@ -1,4 +1,6 @@
 import re
+from enum import Enum
+from pydantic import BaseModel
 from typing import Any, Annotated, Literal
 from typing_extensions import TypedDict
 from dotenv import load_dotenv
@@ -52,14 +54,28 @@ def _sanitize_schema_for_gemini(schema: Any, *, is_properties_map: bool = False)
     return cleaned
 
 
+DecisionType = Literal["approve", "disapprove with changes", "termination"]
+ConvoType = Literal["casual", "work_mode"]
+
+
+class CasualConvoClassifier(BaseModel):
+    decision: ConvoType
+    reply: str = ""
+
+
+class UserDecision(BaseModel):
+    decision: DecisionType
+
+
 class OverallState(TypedDict):
     message: Annotated[list[AnyMessage], add_messages]
     user_id: str
     guard_rail_certified: bool
-    user_approved: bool
+    user_approved: DecisionType
     retry_count: int
     plan_text: str
     channel_id: str
+    convo_type: ConvoType
 
 
 class InputState(TypedDict):
@@ -107,6 +123,54 @@ class harness:
         await instance.initialize()
         return instance
 
+    async def send_message_toolcall(self, channel_id: str, text: str):
+        synthetic_call = AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "discord_send_message",
+                    "args": {
+                        "channel_id": channel_id,
+                        "content": text[:2000],
+                    },
+                    "id": "call_send_plan",
+                    "type": "tool_call",
+                }
+            ],
+        )
+        tool_output = await self.mcp_tool_node.ainvoke({"message": [synthetic_call]})
+        for msg in tool_output.get("message", []):
+            if getattr(msg, "status", None) == "error":
+                print("planning_node send_message error:", msg.content)
+
+    async def casual_convo_node(self, state: OverallState) -> dict[str, Any]:
+        prompt = [
+            SystemMessage(
+                content=(
+                    "Route user message.\n"
+                    "- `casual`: greeting, banter, general chat. Set `reply` to a concise response.\n"
+                    "- `work_mode`: request for Discord server operations or actions. Set `reply` to an empty string."
+                )
+            ),
+            *state["message"],
+        ]
+        structured_llm = self.llm.with_structured_output(CasualConvoClassifier)
+        raw_response = await structured_llm.ainvoke(prompt)
+        casual_convo_bool = (
+            raw_response
+            if isinstance(raw_response, CasualConvoClassifier)
+            else CasualConvoClassifier.model_validate(raw_response)
+        )
+        if casual_convo_bool.decision == "casual" and casual_convo_bool.reply:
+            await self.send_message_toolcall(
+                state["channel_id"], casual_convo_bool.reply
+            )
+            return {
+                "convo_type": casual_convo_bool.decision,
+                "message": [AIMessage(content=casual_convo_bool.reply)],
+            }
+        return {"convo_type": casual_convo_bool.decision}
+
     def guard_rail_node(self, state: OverallState) -> dict[str, Any]:
         return (
             {"guard_rail_certified": True}
@@ -134,35 +198,33 @@ class harness:
             *state["message"],
         ]
         plan_response: AIMessage = await self.llm.ainvoke(plan_prompt)
-        plan_text = str(plan_response.content)
+        plan_text = plan_response.text
         print("planning node:" + "\n" + plan_text)
-        synthetic_call = AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "name": "discord_send_message",
-                    "args": {
-                        "channel_id": state["channel_id"],
-                        "content": plan_text[:2000],
-                    },
-                    "id": "call_send_plan",
-                    "type": "tool_call",
-                }
-            ],
-        )
-        tool_output = await self.mcp_tool_node.ainvoke({"message": [synthetic_call]})
-        for msg in tool_output.get("message", []):
-            if getattr(msg, "status", None) == "error":
-                print("planning_node send_message error:", msg.content)
+        await self.send_message_toolcall(state["channel_id"], plan_text)
         return {
             "plan_text": plan_text,
             "message": [plan_response],
         }
 
-    def user_approved(self, user_msg):
-        return bool(re.search(r"\b(approve|approved|yes|y)\b", user_msg.lower()))
+    async def user_approval(self, user_msg: str) -> DecisionType:
+        plan_prompt = [
+            SystemMessage(
+                content=(
+                    "Classify user response to plan. Output exactly one: approve, disapprove with changes, termination"
+                )
+            ),
+            HumanMessage(content=user_msg),
+        ]
+        structured_llm = self.llm.with_structured_output(UserDecision)
+        raw_response = await structured_llm.ainvoke(plan_prompt)
+        plan_response = (
+            raw_response
+            if isinstance(raw_response, UserDecision)
+            else UserDecision.model_validate(raw_response)
+        )
+        return plan_response.decision
 
-    def user_approval_node(self, state: OverallState):
+    async def user_approval_node(self, state: OverallState):
         print("user approval node:" + "\n")
         user_decision = interrupt(
             {
@@ -171,9 +233,10 @@ class harness:
                 "channel_id": state["channel_id"],
             }
         )
+        user_msg = str(user_decision)
         return {
-            "user_approved": self.user_approved(user_decision),
-            "message": [HumanMessage(content=user_decision)],
+            "user_approved": await self.user_approval(user_msg),
+            "message": [HumanMessage(content=user_msg)],
         }
 
     async def execute_plan_node(self, state: OverallState):
@@ -182,13 +245,13 @@ class harness:
                 content=(
                     "Execute the approved plan using your tools. "
                     f"Current Discord channel_id: {state['channel_id']}. "
-                    "When finished, send a concise summary of the result to this channel using discord_send_message."
+                    "Use the discord_send_message tool to send your response over to the channel_id"
                 )
             ),
             *state["message"],
         ]
         response: AIMessage = await self.llm_with_tools.ainvoke(prompt)
-        print(f"execution node {response.content}")
+        print(f"execution node {response.text}")
         return {"message": [response]}
 
     def route_execution(self, state: OverallState) -> Literal["mcp_tools", "__end__"]:
@@ -197,23 +260,34 @@ class harness:
             return "mcp_tools"
         return "__end__"
 
+    def start_graph_cond_edge(self, state: OverallState):
+        if state["convo_type"] == "work_mode":
+            return "guard_rail"
+        return END
+
     def guard_rail_cond_edge(self, state: OverallState):
         return "planning" if state["guard_rail_certified"] else END
 
     def user_approval_cond_edge(self, state: OverallState):
-        return "execute_plan" if state["user_approved"] else END
+        if state["user_approved"] == "approve":
+            return "execute_plan"
+        elif state["user_approved"] == "disapprove with changes":
+            return "planning"
+        return END
 
     def build_graph(self, checkpointer):
         builder = StateGraph(
             OverallState, input_schema=InputState, output_schema=OutputState
         )
+        builder.add_node("casual_convo", self.casual_convo_node)
         builder.add_node("guard_rail", self.guard_rail_node)
         builder.add_node("planning", self.planning_node)
         builder.add_node("user_approval", self.user_approval_node)
         builder.add_node("execute_plan", self.execute_plan_node)
         builder.add_node("mcp_tools", self.mcp_tool_node)
 
-        builder.add_edge(START, "guard_rail")
+        builder.add_edge(START, "casual_convo")
+        builder.add_conditional_edges("casual_convo", self.start_graph_cond_edge)
         builder.add_conditional_edges("guard_rail", self.guard_rail_cond_edge)
         builder.add_edge("planning", "user_approval")
         builder.add_conditional_edges("user_approval", self.user_approval_cond_edge)

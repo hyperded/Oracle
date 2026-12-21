@@ -6,7 +6,7 @@ from langgraph.types import Command
 from pydantic import BaseModel
 
 # Import your graph builder and mcp_client from your existing module
-from harness import harness
+from .harness import harness
 
 
 @asynccontextmanager

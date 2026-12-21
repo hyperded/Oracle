@@ -1,18 +1,14 @@
-// TODO:
-// when bot first join auto add 1st channel
-// improve parsing for text commands
-// change text cmd from add-channel into channel with subcommands with add and remove
 import 'dotenv/config'
 import fs from 'node:fs/promises'
-import { manual_command_handle } from './manual_handle/manual_command_handle.js'
+// import { manual_command_handle } from './legacy_code/legacy_manual_command_handle.js'
+// import { MCPToolLoop } from '../../agent/src/MCPToolLoop.js'
 import { Client, Events, GatewayIntentBits, GuildMessageManager, ChannelType, Partials, SlashCommandBuilder } from 'discord.js'
 const token = process.env.DISCORD_TOKEN;
-import { PREREQUISITES_PATH } from './channel_management.js';
 import { channel } from 'node:diagnostics_channel';
-import { MCPToolLoop } from './ai_stuff/MCPToolLoop.js'
-import { execute as channel_management } from './slash_cmd_handle/ChannelManagement.js'
-import { execute as text_summary } from './slash_cmd_handle/text_summary.js';
+import { execute as channel_management } from './events/ChannelManagement.js'
+import { execute as text_summary } from './events/text_summary.js';
 
+const PREREQUISITES_PATH = "../../../data/data.json";
 export const MANUAL_TEXT_COMMANDS = ["add channel", "remove channel"]
 const slash_commands = {
   channel_manage: channel_management,
@@ -29,7 +25,6 @@ const client = new Client({
 });
 
 // Create a folder to save prerequisites.
-fs.mkdir("./prerequisites", { recursive: true });
 
 client.once(Events.ClientReady, async readyClient => {
   console.log(`Ready! Logged in as ${readyClient.user.tag}`);

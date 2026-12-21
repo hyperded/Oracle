@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises'
-export const PREREQUISITES_PATH = "./prerequisites/data.json";
+export const PREREQUISITES_PATH = "../../../data/data.json";
 async function save_to_prerequisites(server_id, channel_id)
 /*
 	server_id and channel_id: server ID and channel ID

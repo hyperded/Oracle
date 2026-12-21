@@ -285,7 +285,7 @@ class harness:
             SystemMessage(
                 content=(
                     "Execute the approved plan using your tools. "
-                    f"Current Discord channel_id: {state['channel_id']}. "
+                    "NEVER log tool use in your messages"
                     "Provide a concise summary of the final result (or any failure) when finished."
                 )
             ),

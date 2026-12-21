@@ -7,7 +7,13 @@ from dotenv import load_dotenv
 from os import getenv
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.checkpoint.memory import MemorySaver
-from langchain_core.messages import AnyMessage, HumanMessage, AIMessage, SystemMessage
+from langchain_core.messages import (
+    AnyMessage,
+    HumanMessage,
+    AIMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.prebuilt import ToolNode
 from langgraph.graph import StateGraph, message, START, END
@@ -123,7 +129,35 @@ class harness:
         await instance.initialize()
         return instance
 
+    def _text_history(self, messages: list[AnyMessage]) -> list[AnyMessage]:
+        """Flatten tool calls/results to plain text and drop empty AI turns for unbound LLM calls."""
+        history: list[AnyMessage] = []
+        for msg in messages:
+            if isinstance(msg, HumanMessage):
+                history.append(msg)
+            elif isinstance(msg, AIMessage):
+                parts: list[str] = []
+                if msg.text.strip():
+                    parts.append(msg.text.strip())
+                if msg.tool_calls:
+                    calls = ", ".join(
+                        f"{tc['name']}({tc.get('args', {})})" for tc in msg.tool_calls
+                    )
+                    parts.append(f"[Called tools: {calls}]")
+                if parts:
+                    history.append(AIMessage(content="\n".join(parts)))
+            elif isinstance(msg, ToolMessage):
+                tool_text = msg.text.strip() or str(msg.content).strip()
+                if tool_text:
+                    label = msg.name or "tool"
+                    history.append(
+                        AIMessage(content=f"[Tool result ({label}): {tool_text}]")
+                    )
+        return history
+
     async def send_message_toolcall(self, channel_id: str, text: str):
+        if not text or not text.strip():
+            return
         synthetic_call = AIMessage(
             content="",
             tool_calls=[
@@ -141,7 +175,7 @@ class harness:
         tool_output = await self.mcp_tool_node.ainvoke({"message": [synthetic_call]})
         for msg in tool_output.get("message", []):
             if getattr(msg, "status", None) == "error":
-                print("planning_node send_message error:", msg.content)
+                print("send_message_toolcall error:", msg.content)
 
     async def casual_convo_node(self, state: OverallState) -> dict[str, Any]:
         prompt = [
@@ -152,7 +186,7 @@ class harness:
                     "- `work_mode`: request for Discord server operations or actions. Set `reply` to an empty string."
                 )
             ),
-            *state["message"],
+            *self._text_history(state["message"]),
         ]
         structured_llm = self.llm.with_structured_output(CasualConvoClassifier)
         raw_response = await structured_llm.ainvoke(prompt)
@@ -161,7 +195,7 @@ class harness:
             if isinstance(raw_response, CasualConvoClassifier)
             else CasualConvoClassifier.model_validate(raw_response)
         )
-        if casual_convo_bool.decision == "casual" and casual_convo_bool.reply:
+        if casual_convo_bool.decision == "casual" and casual_convo_bool.reply.strip():
             await self.send_message_toolcall(
                 state["channel_id"], casual_convo_bool.reply
             )
@@ -195,12 +229,19 @@ class harness:
                     "End by asking the user to reply with 'approve' to proceed."
                 )
             ),
-            *state["message"],
+            *self._text_history(state["message"]),
         ]
         plan_response: AIMessage = await self.llm.ainvoke(plan_prompt)
         plan_text = plan_response.text
         print("planning node:" + "\n" + plan_text)
-        await self.send_message_toolcall(state["channel_id"], plan_text)
+        if plan_text.strip():
+            await self.send_message_toolcall(state["channel_id"], plan_text)
+        else:
+            print(
+                "planning_node empty response:",
+                plan_response.response_metadata,
+                plan_response.content,
+            )
         return {
             "plan_text": plan_text,
             "message": [plan_response],
@@ -245,13 +286,30 @@ class harness:
                 content=(
                     "Execute the approved plan using your tools. "
                     f"Current Discord channel_id: {state['channel_id']}. "
-                    "Use the discord_send_message tool to send your response over to the channel_id"
+                    "Provide a concise summary of the final result (or any failure) when finished."
                 )
             ),
             *state["message"],
         ]
-        response: AIMessage = await self.llm_with_tools.ainvoke(prompt)
+        try:
+            response: AIMessage = await self.llm_with_tools.ainvoke(prompt)
+        except Exception as exc:
+            err_msg = f"Execution failed: {exc}"
+            print(err_msg)
+            await self.send_message_toolcall(state["channel_id"], err_msg)
+            return {"message": [AIMessage(content=err_msg)]}
+
         print(f"execution node {response.text}")
+        if not response.tool_calls:
+            final_text = response.text.strip()
+            if (
+                not final_text
+                and state["message"]
+                and getattr(state["message"][-1], "status", None) == "error"
+            ):
+                final_text = f"Execution failed: {state['message'][-1].content}"
+            if final_text:
+                await self.send_message_toolcall(state["channel_id"], final_text)
         return {"message": [response]}
 
     def route_execution(self, state: OverallState) -> Literal["mcp_tools", "__end__"]:

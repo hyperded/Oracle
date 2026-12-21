@@ -13,6 +13,7 @@ from harness import harness
 async def lifespan(app: FastAPI):
     graph_obj = await harness.create()
     tools = graph_obj.tools
+    app.state.harness = graph_obj
     app.state.graph = graph_obj.build_graph(checkpointer=MemorySaver())
     yield
 
@@ -36,23 +37,32 @@ async def process_discord_message(payload: DiscordMessagePayload) -> None:
         task.interrupts for task in snapshot.tasks
     )
 
-    if is_interrupted:
-        # Resume user_approval_node with the user's reply ("approve" / "reject")
-        await graph.ainvoke(Command(resume=payload.content), config=config)
-        print("has previously been interrupted")
-    else:
-        # Start a brand-new run from guard_rail
-        await graph.ainvoke(
-            {
-                "message": [HumanMessage(content=payload.content)],
-                "user_id": payload.user_id,
-                "channel_id": payload.channel_id,
-            },
-            config=config,
-        )
-        print(
-            f"brand new run in progress, {payload.user_id}, {payload.channel_id}, {payload.content}"
-        )
+    try:
+        if is_interrupted:
+            # Resume user_approval_node with the user's reply ("approve" / "reject")
+            await graph.ainvoke(Command(resume=payload.content), config=config)
+            print("has previously been interrupted")
+        else:
+            # Start a brand-new run from guard_rail
+            await graph.ainvoke(
+                {
+                    "message": [HumanMessage(content=payload.content)],
+                    "user_id": payload.user_id,
+                    "channel_id": payload.channel_id,
+                },
+                config=config,
+            )
+            print(
+                f"brand new run in progress, {payload.user_id}, {payload.channel_id}, {payload.content}"
+            )
+    except Exception as exc:
+        print(f"process_discord_message error: {exc}")
+        try:
+            await app.state.harness.send_message_toolcall(
+                payload.channel_id, f"Request failed: {exc}"
+            )
+        except Exception as notify_exc:
+            print(f"Failed to send error notification to Discord: {notify_exc}")
 
 
 @app.post("/discord-event", status_code=202)

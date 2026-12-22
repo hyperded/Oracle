@@ -1,0 +1,3 @@
+[submodule "agent/google-search-mcp"]
+	path = agent/google-search-mcp
+	url = https://github.com/hyperded/google-search-mcp

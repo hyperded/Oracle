@@ -99,13 +99,18 @@ class harness:
         self.llm = ChatGoogleGenerativeAI(model=model)
         self.mcp_client = MultiServerMCPClient(
             {
+                "google-search": {
+                    "transport": "stdio",
+                    "command": "node",
+                    "args": ["./agent/google-search-mcp/dist/index.js"],
+                },
                 "discord": {
                     "transport": "streamable_http",
                     "url": f"http://127.0.0.1:{mcp_client_port}/mcp",
                     "headers": {
                         "Authorization": f"Bearer {getenv('DISCORD_MCP_HTTP_TOKEN')}"
                     },
-                }
+                },
             }
         )
 
